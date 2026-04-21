@@ -27,3 +27,7 @@ venv/
 # Symlinks (content lives elsewhere — don't commit symlink targets)
 healthcare_da_src
 himalayas_factory
+
+# Internal docs (application context — not for public repo)
+docs/
+BUILD_PLAN.md

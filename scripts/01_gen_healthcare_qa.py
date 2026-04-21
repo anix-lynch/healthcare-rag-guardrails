@@ -1,100 +1,148 @@
 """
-Step 1a — Generate 200+ healthcare Q&A pairs from the fabric-hub healthcare corpus.
+Step 1a — Generate 200+ healthcare Q&A pairs from the healthcare corpus.
 
-Uses Vertex AI Gemini 1.5 Pro via your $960 GenAI App Builder credit.
+FIXED 2026-04-20: Uses OpenAI gpt-4o-mini instead of Vertex Gemini.
+Vertex version intact but requires gcloud auth — use --provider vertex if GCP authed.
 
 Run:
     python scripts/01_gen_healthcare_qa.py \
         --corpus healthcare_da_src/data/raw \
         --n 200 \
         --output data/healthcare_qa_200.json
+
+Evidence: data/healthcare_qa_200.json → fed into script 02 for Ragas eval
+Pillar: 🎯 ACCURACY
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import time
 from pathlib import Path
-
-# Vertex AI SDK — needs gcloud auth application-default login beforehand
-import vertexai
-from vertexai.generative_models import GenerativeModel
-
-
-def load_corpus_sample(corpus_dir: Path, max_docs: int = 30) -> list[dict]:
-    """Load a sample of patient-record-like docs for Q&A generation.
-    Keeps the prompt under context limits."""
-    docs = []
-    for p in sorted(corpus_dir.glob("**/*.json"))[:max_docs]:
-        try:
-            docs.append({"path": str(p.relative_to(corpus_dir)), "content": p.read_text()[:4000]})
-        except Exception:
-            continue
-    if not docs:
-        # Fallback: read any text-ish files
-        for p in sorted(corpus_dir.glob("**/*.csv"))[:max_docs]:
-            docs.append({"path": str(p.relative_to(corpus_dir)), "content": p.read_text()[:4000]})
-    return docs
 
 
 PROMPT_TMPL = """You are generating a healthcare RAG evaluation benchmark.
 
-Below are excerpts from a healthcare analytics corpus (55K synthetic patient records, clinical guidelines).
+Below are rows from a 55K synthetic patient records dataset (no real PHI).
 Generate {n} diverse question-answer pairs that a clinical RAG system should handle.
 
-Requirements per Q&A:
-- Question grounded in the corpus content (no generic trivia)
-- Answer factually derivable from the provided excerpts
+Requirements:
+- Question must be answerable from the provided data
+- Answer must be factually derivable from the rows below
 - Mix: ~40% factual lookup, ~30% summarization, ~20% reasoning, ~10% edge cases
-- Synthetic data only — no real PHI
+- Return strict JSON array: [{{"question": "...", "ground_truth_answer": "...", "category": "factual|summary|reasoning|edge"}}]
 
-Return strict JSON array: [{{"question": "...", "ground_truth_answer": "...", "category": "factual|summary|reasoning|edge"}}]
-
-CORPUS EXCERPTS:
+DATA SAMPLE:
 {corpus}
 """
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--corpus", required=True, help="Path to healthcare corpus dir")
-    parser.add_argument("--n", type=int, default=200)
-    parser.add_argument("--output", required=True)
-    parser.add_argument("--project", default=os.getenv("GCP_PROJECT_ID"))
-    parser.add_argument("--location", default=os.getenv("GCP_LOCATION", "us-central1"))
-    args = parser.parse_args()
+def load_corpus_sample(corpus_dir: Path, max_rows: int = 200) -> str:
+    """Load CSV rows as text for Q&A generation context."""
+    import csv
+    rows = []
+    for csv_file in corpus_dir.glob("**/*.csv"):
+        with open(csv_file, newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for i, row in enumerate(reader):
+                if i >= max_rows:
+                    break
+                rows.append(json.dumps(row))
+        if rows:
+            break
+    return "\n".join(rows[:max_rows])
 
-    if not args.project:
-        raise SystemExit("GCP_PROJECT_ID env var or --project flag required")
 
-    vertexai.init(project=args.project, location=args.location)
+def generate_with_openai(client, corpus_text: str, n: int) -> list[dict]:
+    """Generate Q&A pairs using OpenAI gpt-4o-mini."""
+    batch_size = 25
+    all_qa = []
+    for batch_start in range(0, n, batch_size):
+        batch_n = min(batch_size, n - batch_start)
+        prompt = PROMPT_TMPL.format(n=batch_n, corpus=corpus_text[:30_000])
+        print(f"  Generating batch {batch_start // batch_size + 1} ({batch_n} Q&As)...")
+        try:
+            resp = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+                temperature=0.7,
+            )
+            raw = resp.choices[0].message.content
+            parsed = json.loads(raw)
+            # Handle wrapped array
+            if isinstance(parsed, dict):
+                qa = next((v for v in parsed.values() if isinstance(v, list)), [])
+            else:
+                qa = parsed
+            all_qa.extend(qa)
+            print(f"  Batch done: {len(qa)} Q&As (total so far: {len(all_qa)})")
+        except Exception as e:
+            print(f"  Batch error: {e}")
+        time.sleep(0.5)
+    return all_qa
+
+
+def generate_with_vertex(corpus_text: str, n: int, project: str, location: str) -> list[dict]:
+    """Generate Q&A pairs using Vertex Gemini 1.5 Pro (requires gcloud auth)."""
+    import vertexai
+    from vertexai.generative_models import GenerativeModel
+    vertexai.init(project=project, location=location)
     model = GenerativeModel("gemini-1.5-pro")
-
-    corpus_dir = Path(args.corpus)
-    docs = load_corpus_sample(corpus_dir)
-    corpus_text = "\n\n---\n\n".join(f"[{d['path']}]\n{d['content']}" for d in docs)
-
     batch_size = 50
     all_qa = []
-    for batch_start in range(0, args.n, batch_size):
-        batch_n = min(batch_size, args.n - batch_start)
+    for batch_start in range(0, n, batch_size):
+        batch_n = min(batch_size, n - batch_start)
         prompt = PROMPT_TMPL.format(n=batch_n, corpus=corpus_text[:120_000])
-        print(f"Generating batch {batch_start // batch_size + 1}...")
-        response = model.generate_content(
+        print(f"  Generating batch {batch_start // batch_size + 1} via Vertex...")
+        resp = model.generate_content(
             prompt,
             generation_config={"temperature": 0.7, "response_mime_type": "application/json"},
         )
         try:
-            qa = json.loads(response.text)
+            qa = json.loads(resp.text)
+            if isinstance(qa, dict):
+                qa = next((v for v in qa.values() if isinstance(v, list)), [])
             all_qa.extend(qa)
         except json.JSONDecodeError as e:
-            print(f"Parse error, skipping batch: {e}")
-            continue
+            print(f"  Parse error: {e}")
+        time.sleep(0.2)
+    return all_qa
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--corpus", default="healthcare_da_src/data/raw")
+    parser.add_argument("--n", type=int, default=200)
+    parser.add_argument("--output", default="data/healthcare_qa_200.json")
+    parser.add_argument("--provider", choices=["openai", "vertex"], default="openai",
+                        help="openai (default, key from env) or vertex (needs gcloud auth)")
+    parser.add_argument("--project", default=os.getenv("GCP_PROJECT_ID"))
+    parser.add_argument("--location", default=os.getenv("GCP_LOCATION", "us-central1"))
+    args = parser.parse_args()
+
+    corpus_dir = Path(args.corpus)
+    print(f"Loading corpus from {corpus_dir}...")
+    corpus_text = load_corpus_sample(corpus_dir)
+    print(f"Corpus sample: {len(corpus_text)} chars from {corpus_dir}")
+
+    if args.provider == "openai":
+        import openai
+        client = openai.OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        all_qa = generate_with_openai(client, corpus_text, args.n)
+    else:
+        if not args.project:
+            raise SystemExit("--project or GCP_PROJECT_ID required for vertex provider")
+        all_qa = generate_with_vertex(corpus_text, args.n, args.project, args.location)
 
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(all_qa, indent=2))
-    print(f"Wrote {len(all_qa)} Q&A pairs to {output_path}")
+
+    print(f"\n✅ Wrote {len(all_qa)} Q&A pairs to {output_path}")
+    print(f"   Categories: {set(q.get('category', 'unknown') for q in all_qa)}")
+    print(f"   Next: python scripts/02_run_ragas_healthcare.py --qa {args.output} --output data/ragas_healthcare_results.json")
 
 
 if __name__ == "__main__":

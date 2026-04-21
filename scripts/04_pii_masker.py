@@ -82,11 +82,10 @@ def main():
     input_path = Path(args.input)
     raw = input_path.read_text()
 
-    # Handle JSON or plain text
+    # For large CSV files: process row by row instead of whole file
+    import csv, io
     try:
         data = json.loads(raw)
-        # Mask every string value
-        results = []
         def walk(obj, path=""):
             if isinstance(obj, str):
                 return mask_all(obj, nlp)
@@ -97,7 +96,34 @@ def main():
             return obj
         masked = walk(data)
     except json.JSONDecodeError:
-        masked = mask_all(raw, nlp)
+        # CSV path: process first 500 rows, aggregate hit counts
+        reader = csv.DictReader(io.StringIO(raw))
+        total_regex_hits: dict = {}
+        total_ner_hits: dict = {}
+        total_redactions = 0
+        rows_processed = 0
+        sample_rows = []
+        for row in reader:
+            if rows_processed >= 500:
+                break
+            row_text = " ".join(str(v) for v in row.values())
+            result = mask_all(row_text, nlp)
+            total_redactions += result["total_pii_redactions"]
+            for k, v in result["regex_hits"].items():
+                total_regex_hits[k] = total_regex_hits.get(k, 0) + v
+            for k, v in result["ner_hits"].items():
+                total_ner_hits[k] = total_ner_hits.get(k, 0) + v
+            if rows_processed < 5:
+                sample_rows.append({"original_preview": row_text[:200], "masked_preview": result["masked_text"][:200]})
+            rows_processed += 1
+        masked = {
+            "rows_processed": rows_processed,
+            "total_pii_redactions": total_redactions,
+            "regex_hits_by_type": total_regex_hits,
+            "ner_hits_by_type": total_ner_hits,
+            "sample_rows": sample_rows,
+            "note": f"Processed first {rows_processed} rows of {input_path.name}",
+        }
 
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
