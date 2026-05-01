@@ -4,6 +4,33 @@ A production-ready evaluation and safety harness for healthcare RAG systems, bui
 
 ---
 
+---
+
+## Repository structure
+
+```
+healthcare-rag-guardrails/
+├── data/
+│   ├── healthcare_qa_200.json
+│   ├── ragas_healthcare_results.json
+│   ├── redteam_block_rate.json
+│   └── router_results.json
+├── evidence/
+│   ├── AUDIT_LOG.md
+│   └── PILLAR_COMPLIANCE.md
+├── scripts/
+│   ├── 01_gen_healthcare_qa.py
+│   ├── 02_run_ragas_healthcare.py
+│   ├── 03_classifier_router.py
+│   ├── 04_pii_masker.py
+│   ├── 05_llama_guard.py
+│   └── 06_redteam_suite.py
+├── .env.example
+├── .gitignore
+├── README.md
+└── requirements.txt
+```
+
 ## What this repo proves
 
 | Pillar | What was built | Key metric |
