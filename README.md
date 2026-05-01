@@ -31,13 +31,13 @@ healthcare-rag-guardrails/
 └── requirements.txt
 ```
 
-## What this repo proves
+## Overview
 
 | Pillar | What was built | Key metric |
 |---|---|---|
-| 🎯 **Accuracy** | Ragas eval harness — faithfulness + relevancy + context recall | faithfulness 0.96, relevancy 0.86 on 50 Q&A |
-| 💰 **Cost** | 3-tier classifier router (Haiku / Gemini Flash / Sonnet) | 62.2% cost reduction vs GPT-4 baseline |
-| 🛡️ **Compliance** | spaCy + regex PII masker + 50-prompt red-team suite | 1,753 PII tokens redacted · 100% block rate |
+| **Evaluation** | Ragas eval harness — faithfulness + relevancy + context recall | faithfulness 0.96, relevancy 0.86 on 50 Q&A |
+| **Cost analysis** | 3-tier classifier router (Haiku / Gemini Flash / Sonnet) | 62.2% cost reduction vs GPT-4 baseline |
+| **Safety** | spaCy + regex PII masker + 50-prompt red-team suite | 1,753 PII tokens redacted · 100% block rate |
 
 All numbers are real. Every script is reproducible. No hardcoded outputs.
 
